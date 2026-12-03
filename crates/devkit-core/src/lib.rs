@@ -39,7 +39,7 @@ pub use kit::DevKit;
 pub use mcp_build::{build_mcp_release, mcp_exe_info, McpExeInfo};
 pub use model::*;
 pub use paths::{AppConfig, AppSettings, AutoStartMode, PathEnvScope, Paths};
-pub use php::PhpExtensionInfo;
+pub use php::{MysqlSettings, PhpExtensionInfo};
 pub use secrets::DbCredentials;
 pub use ports::{PortCheck, PortOwner, PortProcess, PortsSettings};
 pub use site_cron::{CronJobInfo, CronManifest};

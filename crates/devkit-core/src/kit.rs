@@ -9,7 +9,7 @@ use crate::model::{
 use crate::nginx;
 use crate::pack;
 use crate::paths::{AppConfig, Paths};
-use crate::php::{write_mysql_ini, write_php_ini, write_redis_conf};
+use crate::php::{write_mysql_ini, write_php_ini, write_redis_conf, MysqlSettings};
 use crate::secrets::{
     heal_mysql_secret_toward_empty, local_default_mysql_credentials, mysql_credentials,
     redis_password, write_mysql_credentials, DbCredentials,
@@ -1319,17 +1319,49 @@ impl DevKit {
                 path.display()
             )));
         }
-        #[cfg(windows)]
-        {
-            let _ = Command::new("notepad")
-                .arg(&path)
-                .spawn()
-                .map_err(|e| Error::msg(format!("no se pudo abrir notepad: {e}")))?;
+        open_in_editor(&path)?;
+        Ok(path.display().to_string())
+    }
+
+    /// Ajustes de MariaDB (puerto + opciones de my.ini) para el panel.
+    pub fn mysql_settings(&self) -> MysqlSettings {
+        MysqlSettings::from_config(&self.config)
+    }
+
+    /// Guarda ajustes de MariaDB, reescribe my.ini y reinicia el servicio si estaba en marcha.
+    pub fn update_mysql_settings(&mut self, settings: MysqlSettings) -> Result<String> {
+        settings.validate()?;
+        let mut ports = crate::ports::PortsSettings::from_config(&self.config);
+        ports.mysql_port = settings.mysql_port;
+        ports.validate()?;
+        settings.apply_to(&mut self.config);
+        self.config.save(&self.paths.config_file())?;
+        write_mysql_ini(&self.paths, &self.config)?;
+        let mut restarted = false;
+        if self.paths.mysqld().exists() {
+            let running = matches!(
+                self.supervisor.snapshot(&self.spec_mariadb()?).status,
+                ServiceStatus::Running
+            );
+            if running {
+                let _ = self.stop_service("mariadb");
+                let _ = self.start_service("mariadb", true);
+                restarted = true;
+            }
         }
-        #[cfg(not(windows))]
-        {
-            let _ = Command::new("xdg-open").arg(&path).spawn();
+        Ok(format!(
+            "configuración MariaDB guardada{}",
+            if restarted { " (MariaDB reiniciado)" } else { "" }
+        ))
+    }
+
+    /// Abre `etc/mysql/my.ini` en el editor (lo genera si no existe).
+    pub fn open_mysql_ini(&self) -> Result<String> {
+        if !self.paths.mysql_cnf().exists() {
+            write_mysql_ini(&self.paths, &self.config)?;
         }
+        let path = self.paths.mysql_cnf();
+        open_in_editor(&path)?;
         Ok(path.display().to_string())
     }
 
@@ -1633,6 +1665,21 @@ impl DevKit {
     pub fn update_schedule_status(&self) -> bool {
         crate::site_cron::update_check_scheduled()
     }
+}
+
+fn open_in_editor(path: &std::path::Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("notepad")
+            .arg(path)
+            .spawn()
+            .map_err(|e| Error::msg(format!("no se pudo abrir notepad: {e}")))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(path).spawn();
+    }
+    Ok(())
 }
 
 fn mysql_force_password_sql(desired: &DbCredentials) -> String {

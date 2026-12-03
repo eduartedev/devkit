@@ -64,6 +64,14 @@ type DbCredentials = {
   password: string;
 };
 
+type MysqlSettings = {
+  mysql_port: number;
+  mysql_buffer_pool_size: string;
+  mysql_max_packet: string;
+  mysql_charset: string;
+  mysql_collation: string;
+};
+
 type PhpExtensionInfo = {
   name: string;
   dll: string;
@@ -178,6 +186,9 @@ export default function App() {
   const [dbOpen, setDbOpen] = useState(false);
   const [dbDraft, setDbDraft] = useState<DbCredentials | null>(null);
   const [dbError, setDbError] = useState("");
+  const [mysqlOpen, setMysqlOpen] = useState(false);
+  const [mysqlDraft, setMysqlDraft] = useState<MysqlSettings | null>(null);
+  const [mysqlError, setMysqlError] = useState("");
   const [showDbPassword, setShowDbPassword] = useState(false);
   const [extOpen, setExtOpen] = useState(false);
   const [extList, setExtList] = useState<PhpExtensionInfo[]>([]);
@@ -333,6 +344,36 @@ export default function App() {
       await refresh();
     } catch (e) {
       setDbError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function openMysqlModal() {
+    setMysqlError("");
+    try {
+      const cfg = await invoke<MysqlSettings>("get_mysql_settings");
+      setMysqlDraft(cfg);
+      setMysqlOpen(true);
+    } catch (e) {
+      setLog(String(e));
+    }
+  }
+
+  async function saveMysql() {
+    if (!mysqlDraft) return;
+    setMysqlError("");
+    setBusy("mysql-save");
+    setLog("");
+    try {
+      const msg = await invoke<string>("update_mysql_settings", {
+        settings: mysqlDraft,
+      });
+      setMysqlOpen(false);
+      setLog(msg);
+      await refresh();
+    } catch (e) {
+      setMysqlError(String(e));
     } finally {
       setBusy(null);
     }
@@ -783,6 +824,18 @@ export default function App() {
               >
                 <span className="menu-item-label">{t("credentials")}</span>
                 <span className="menu-item-desc">{t("tipCredentials")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                title={t("tipMysqlConfig")}
+                onClick={() => {
+                  setMoreOpen(false);
+                  openMysqlModal();
+                }}
+              >
+                <span className="menu-item-label">{t("mysqlConfig")}</span>
+                <span className="menu-item-desc">{t("tipMysqlConfig")}</span>
               </button>
 
               <p className="tools-group">{t("groupNet")}</p>
@@ -1666,6 +1719,142 @@ export default function App() {
               </div>
             </div>
             {dbError && <p className="modal-error">{dbError}</p>}
+          </div>
+        </div>
+      )}
+
+      {mysqlOpen && mysqlDraft && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => !busy && setMysqlOpen(false)}
+        >
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mysql-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="mysql-modal-title">{t("mysqlTitle")}</h2>
+            <p className="modal-hint">{t("mysqlHint")}</p>
+            <div className="port-form">
+              <label>
+                <span>{t("mysqlPort")}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={mysqlDraft.mysql_port}
+                  disabled={!!busy}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setMysqlDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            mysql_port: Number.isFinite(n)
+                              ? Math.min(65535, Math.max(0, n))
+                              : 0,
+                          }
+                        : prev,
+                    );
+                  }}
+                />
+              </label>
+              <label>
+                <span>{t("mysqlBufferPool")}</span>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={mysqlDraft.mysql_buffer_pool_size}
+                  disabled={!!busy}
+                  placeholder="128M"
+                  onChange={(e) =>
+                    setMysqlDraft((prev) =>
+                      prev
+                        ? { ...prev, mysql_buffer_pool_size: e.target.value }
+                        : prev,
+                    )
+                  }
+                />
+              </label>
+              <label>
+                <span>{t("mysqlMaxPacket")}</span>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={mysqlDraft.mysql_max_packet}
+                  disabled={!!busy}
+                  placeholder="64M"
+                  onChange={(e) =>
+                    setMysqlDraft((prev) =>
+                      prev ? { ...prev, mysql_max_packet: e.target.value } : prev,
+                    )
+                  }
+                />
+              </label>
+              <label>
+                <span>{t("mysqlCharset")}</span>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={mysqlDraft.mysql_charset}
+                  disabled={!!busy}
+                  placeholder="utf8mb4"
+                  onChange={(e) =>
+                    setMysqlDraft((prev) =>
+                      prev ? { ...prev, mysql_charset: e.target.value } : prev,
+                    )
+                  }
+                />
+              </label>
+              <label>
+                <span>{t("mysqlCollation")}</span>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={mysqlDraft.mysql_collation}
+                  disabled={!!busy}
+                  placeholder="utf8mb4_unicode_ci"
+                  onChange={(e) =>
+                    setMysqlDraft((prev) =>
+                      prev ? { ...prev, mysql_collation: e.target.value } : prev,
+                    )
+                  }
+                />
+              </label>
+            </div>
+            {mysqlError && <p className="modal-error">{mysqlError}</p>}
+            <div className="modal-actions" style={{ justifyContent: "space-between" }}>
+              <button
+                type="button"
+                disabled={!!busy}
+                title={t("iniTitle")}
+                onClick={() =>
+                  runLight(() => invoke("open_mysql_ini"))
+                }
+              >
+                {t("openIni")}
+              </button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" disabled={!!busy} onClick={() => setMysqlOpen(false)}>
+                  {t("cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="go"
+                  disabled={!!busy}
+                  onClick={saveMysql}
+                >
+                  {t("saveRestart")}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

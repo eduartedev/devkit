@@ -27,6 +27,11 @@ auto_start_mode = "off"
 auto_start_services = []
 # PATH de Windows: off | user | machine (todos los usuarios; requiere admin al aplicar).
 path_scope = "off"
+# Opciones de etc/mysql/my.ini (editables también desde el panel: Más → Config MariaDB).
+mysql_buffer_pool_size = "128M"
+mysql_max_packet = "64M"
+mysql_charset = "utf8mb4"
+mysql_collation = "utf8mb4_unicode_ci"
 php_extensions = [
     "mysqli",
     "pdo_mysql",
