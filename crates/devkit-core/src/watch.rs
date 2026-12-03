@@ -8,21 +8,24 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub fn spawn_www_watcher(kit: Arc<Mutex<DevKit>>) -> Result<JoinHandle<()>> {
-    let www = {
+    let (www, nginx) = {
         let k = kit.lock().expect("kit");
-        k.paths.www.clone()
+        (k.paths.www.clone(), k.paths.etc.join("nginx"))
     };
     Ok(thread::spawn(move || {
-        if let Err(e) = run(www, kit) {
+        if let Err(e) = run(www, nginx, kit) {
             eprintln!("watcher www: {e}");
         }
     }))
 }
 
-fn run(www: PathBuf, kit: Arc<Mutex<DevKit>>) -> Result<()> {
+fn run(www: PathBuf, nginx: PathBuf, kit: Arc<Mutex<DevKit>>) -> Result<()> {
     let (tx, rx) = channel();
     let mut watcher = RecommendedWatcher::new(tx, Config::default())?;
     watcher.watch(&www, RecursiveMode::NonRecursive)?;
+    if nginx.is_dir() {
+        watcher.watch(&nginx, RecursiveMode::Recursive)?;
+    }
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(_) => {

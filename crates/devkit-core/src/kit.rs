@@ -289,6 +289,10 @@ impl DevKit {
     }
 
     pub fn reload_sites(&mut self) -> Result<Vec<crate::model::Site>> {
+        self.reload_sites_inner(true)
+    }
+
+    fn reload_sites_inner(&mut self, preserve_manual: bool) -> Result<Vec<crate::model::Site>> {
         write_mysql_ini(&self.paths, &self.config)?;
         write_php_ini(&self.paths, &self.paths.php_dir(&self.config.php_version), &self.config)?;
         if self.paths.redis_password_file().exists() || self.paths.redis_server().exists() {
@@ -296,7 +300,7 @@ impl DevKit {
             write_redis_conf(&self.paths, &self.config, &pw)?;
         }
         let sites = scan_sites(&self.paths, &self.config)?;
-        nginx::write_all(&self.paths, &self.config, &sites)?;
+        nginx::write_all(&self.paths, &self.config, &sites, preserve_manual)?;
         if crate::health::is_port_open(&self.config.bind, self.config.http_port) {
             let spec = self.spec_nginx()?;
             let mut cmd = Command::new(&spec.binary);
@@ -1290,8 +1294,9 @@ impl DevKit {
     }
 
     /// Reescribe todos los vhosts nginx según www/ (Laravel usa public/).
+    /// Pisa ediciones manuales de los .conf.
     pub fn regenerate_vhosts(&mut self) -> Result<String> {
-        let sites = self.reload_sites()?;
+        let sites = self.reload_sites_inner(false)?;
         let n = sites.iter().filter(|s| s.name != "default").count();
         Ok(format!(
             "vhosts regenerados ({n} sitios). Laravel usa document root public/."
