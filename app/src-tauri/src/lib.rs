@@ -1,7 +1,7 @@
 use devkit_core::{
     build_mcp_release, mcp_exe_info, terminal, watch, AppConfig, AppSettings, AutoStartMode,
-    DbCredentials, DevKit, McpExeInfo, PathEnvScope, Paths, PhpExtensionInfo, PortsSettings,
-    StackStatus,
+    DbCredentials, DevKit, McpExeInfo, MysqlSettings, PathEnvScope, Paths, PhpExtensionInfo,
+    PortsSettings, StackStatus,
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -416,6 +416,33 @@ async fn update_db_credentials(
 }
 
 #[tauri::command]
+async fn get_mysql_settings(state: State<'_, KitState>) -> Result<MysqlSettings, String> {
+    Ok(MysqlSettings::from_config(&state.snap.lock().config))
+}
+
+#[tauri::command]
+async fn update_mysql_settings(
+    state: State<'_, KitState>,
+    settings: MysqlSettings,
+) -> Result<String, String> {
+    with_heavy(&state, "mysql-save", move |kit| {
+        kit.update_mysql_settings(settings).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_mysql_ini(state: State<'_, KitState>) -> Result<String, String> {
+    let kit = state.kit.clone();
+    tauri::async_runtime::spawn_blocking(move || match kit.try_lock() {
+        Some(guard) => guard.open_mysql_ini().map_err(map_err),
+        None => Err("operación en curso; reintenta abrir my.ini en un momento".into()),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn get_app_settings(state: State<'_, KitState>) -> Result<AppSettings, String> {
     Ok(AppSettings::from_config(&state.snap.lock().config))
 }
@@ -616,6 +643,9 @@ pub fn run() {
             ensure_hosts,
             get_db_credentials,
             update_db_credentials,
+            get_mysql_settings,
+            update_mysql_settings,
+            open_mysql_ini,
             get_app_settings,
             update_app_settings,
             apply_path_scope,

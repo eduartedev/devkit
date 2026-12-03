@@ -140,6 +140,7 @@ pub fn build_devkit_php_block(
     cfg: &AppConfig,
     extensions: &[String],
     error_log_posix: &str,
+    ca_bundle_posix: &str,
 ) -> String {
     let ext = php_dir.join("ext");
     let ext_posix = ext.to_string_lossy().replace('\\', "/");
@@ -162,6 +163,8 @@ pub fn build_devkit_php_block(
         "log_errors = On".into(),
         "error_reporting = E_ALL".into(),
         format!("error_log = \"{error_log_posix}\""),
+        format!("curl.cainfo = \"{ca_bundle_posix}\""),
+        format!("openssl.cafile = \"{ca_bundle_posix}\""),
     ];
     let mut seen = BTreeSet::new();
     for name in extensions {
@@ -199,8 +202,15 @@ pub fn write_php_ini(paths: &Paths, php_dir: &Path, cfg: &AppConfig) -> Result<(
         cfg.php_extensions.clone()
     };
     let error_log = paths.posix(&paths.logs.join("php_error.log"));
+    let ca_bundle = paths.posix(&paths.ca_bundle());
     let mut body = cleaned.trim_end().to_string();
-    body.push_str(&build_devkit_php_block(php_dir, cfg, &exts, &error_log));
+    body.push_str(&build_devkit_php_block(
+        php_dir,
+        cfg,
+        &exts,
+        &error_log,
+        &ca_bundle,
+    ));
     fs::write(dest, body)?;
     Ok(())
 }
@@ -251,6 +261,144 @@ pub fn validate_extension_names(names: &[String], php_dir: &Path) -> Result<Vec<
     Ok(out)
 }
 
+/// Ajustes de MariaDB editables desde el panel (espejo de `AppConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MysqlSettings {
+    pub mysql_port: u16,
+    pub mysql_buffer_pool_size: String,
+    pub mysql_max_packet: String,
+    pub mysql_charset: String,
+    pub mysql_collation: String,
+}
+
+impl MysqlSettings {
+    pub fn from_config(cfg: &AppConfig) -> Self {
+        Self {
+            mysql_port: cfg.mysql_port,
+            mysql_buffer_pool_size: cfg.mysql_buffer_pool_size.clone(),
+            mysql_max_packet: cfg.mysql_max_packet.clone(),
+            mysql_charset: cfg.mysql_charset.clone(),
+            mysql_collation: cfg.mysql_collation.clone(),
+        }
+    }
+
+    pub fn apply_to(&self, cfg: &mut AppConfig) {
+        cfg.mysql_port = self.mysql_port;
+        cfg.mysql_buffer_pool_size = self.mysql_buffer_pool_size.trim().to_string();
+        cfg.mysql_max_packet = self.mysql_max_packet.trim().to_string();
+        cfg.mysql_charset = self.mysql_charset.trim().to_string();
+        cfg.mysql_collation = self.mysql_collation.trim().to_string();
+    }
+
+    /// Valida las opciones de my.ini (el puerto se valida en `kit` contra el resto de servicios).
+    pub fn validate(&self) -> Result<()> {
+        if self.mysql_port == 0 {
+            return Err(Error::msg("puerto MariaDB inválido: 0 (usa 1–65535)"));
+        }
+        for (name, value) in [
+            ("innodb_buffer_pool_size", &self.mysql_buffer_pool_size),
+            ("max_allowed_packet", &self.mysql_max_packet),
+        ] {
+            if !valid_mysql_size(value) {
+                return Err(Error::msg(format!(
+                    "{name} inválido: usa número + sufijo K/M/G/T (p. ej. 128M)"
+                )));
+            }
+        }
+        for (name, value) in [
+            ("character-set-server", &self.mysql_charset),
+            ("collation-server", &self.mysql_collation),
+        ] {
+            let v = value.trim();
+            if v.is_empty()
+                || v.len() > 64
+                || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return Err(Error::msg(format!("{name} inválido: {value}")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Acepta `134217728`, `128M`, `512m`, `1G`…
+fn valid_mysql_size(value: &str) -> bool {
+    let s = value.trim();
+    if s.is_empty() || s.len() > 16 {
+        return false;
+    }
+    let (num, suffix) = match s.chars().last() {
+        Some(c) if c.is_ascii_alphabetic() => (&s[..s.len() - 1], c.to_ascii_uppercase()),
+        _ => (s, '\0'),
+    };
+    !num.is_empty()
+        && num.chars().all(|c| c.is_ascii_digit())
+        && (suffix == '\0' || "KMGT".contains(suffix))
+}
+
+/// Claves de my.ini que gestiona DevKit por sección (normalizadas: minúsculas, `-`→`_`).
+const MYSQL_MANAGED_KEYS: &[(&str, &[&str])] = &[
+    (
+        "mysqld",
+        &[
+            "basedir",
+            "datadir",
+            "port",
+            "bind_address",
+            "skip_networking",
+            "log_error",
+            "innodb_buffer_pool_size",
+            "character_set_server",
+            "collation_server",
+            "max_allowed_packet",
+        ],
+    ),
+    ("client", &["host", "port", "user", "password"]),
+];
+
+fn ini_key(line: &str) -> String {
+    line.split(|c: char| c == '=' || c.is_whitespace())
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .replace('-', "_")
+}
+
+fn is_managed_mysql_key(section: &str, key: &str) -> bool {
+    MYSQL_MANAGED_KEYS
+        .iter()
+        .find(|(s, _)| *s == section)
+        .is_some_and(|(_, keys)| keys.contains(&key))
+}
+
+/// Conserva líneas/comentarios/secciones extra de un my.ini previo; las claves
+/// gestionadas por DevKit se descartan ahí y se emiten en el bloque final.
+fn merge_mysql_ini(existing: &str, managed: &str) -> String {
+    let mut out = String::new();
+    let mut section = String::new();
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            if let Some(end) = t.find(']') {
+                section = t[1..end].trim().to_ascii_lowercase();
+            }
+        } else if !t.is_empty() && !t.starts_with('#') && !t.starts_with(';') {
+            let key = ini_key(t);
+            if !key.is_empty() && is_managed_mysql_key(&section, &key) {
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !out.is_empty() && !managed.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(managed.trim_end());
+    out.push('\n');
+    out
+}
+
 pub fn write_mysql_ini(paths: &Paths, cfg: &AppConfig) -> Result<()> {
     fs::create_dir_all(&paths.logs)?;
     let datadir = paths.posix(&paths.data.join("mysql"));
@@ -270,10 +418,10 @@ port={port}
 bind-address={bind}
 skip-networking=0
 log-error={error_log}
-innodb_buffer_pool_size=128M
-character-set-server=utf8mb4
-collation-server=utf8mb4_unicode_ci
-max_allowed_packet=64M
+innodb_buffer_pool_size={buffer_pool}
+character-set-server={charset}
+collation-server={collation}
+max_allowed_packet={max_packet}
 
 [client]
 host={bind}
@@ -282,12 +430,20 @@ user={user}
 {password_line}"#,
         bind = cfg.bind,
         port = cfg.mysql_port,
+        buffer_pool = cfg.mysql_buffer_pool_size,
+        max_packet = cfg.mysql_max_packet,
+        charset = cfg.mysql_charset,
+        collation = cfg.mysql_collation,
         user = creds.user,
         password_line = password_line,
         error_log = error_log,
     );
-    crate::bind::assert_config_localhost_only(&body)?;
-    fs::write(paths.mysql_cnf(), body)?;
+    let merged = match fs::read_to_string(paths.mysql_cnf()) {
+        Ok(existing) => merge_mysql_ini(&existing, body.trim_end()),
+        Err(_) => format!("{}\n", body.trim_end()),
+    };
+    crate::bind::assert_config_localhost_only(&merged)?;
+    fs::write(paths.mysql_cnf(), merged)?;
     Ok(())
 }
 
@@ -397,10 +553,13 @@ mod tests {
             &cfg,
             &["gd".into()],
             "C:/DevKit/logs/php_error.log",
+            "C:/DevKit/etc/ssl/cacert.pem",
         );
         assert!(block.contains("extension=gd"));
         assert!(block.contains("; DevKit"));
         assert!(block.contains("error_log = \"C:/DevKit/logs/php_error.log\""));
+        assert!(block.contains("curl.cainfo = \"C:/DevKit/etc/ssl/cacert.pem\""));
+        assert!(block.contains("openssl.cafile = \"C:/DevKit/etc/ssl/cacert.pem\""));
         assert!(block.contains("log_errors = On"));
         assert!(block.contains("session.upload_progress.enabled = 0"));
     }
@@ -421,5 +580,26 @@ mod tests {
         let rd = fs::read_to_string(paths.redis_conf()).unwrap();
         assert!(rd.contains("logfile "));
         assert!(rd.contains("redis.log"));
+    }
+
+    #[test]
+    fn mysql_ini_keeps_manual_lines_and_managed_keys_win() {
+        let dir = tempdir().unwrap();
+        let paths = Paths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(paths.secrets_dir()).unwrap();
+        fs::create_dir_all(paths.etc.join("mysql")).unwrap();
+        let mut cfg = AppConfig::default();
+        write_mysql_ini(&paths, &cfg).unwrap();
+        let manual = "[mysqld]\nmax_connections=222\n; nota mía\nport=9999\nmax_allowed_packet=1M\n";
+        fs::write(paths.mysql_cnf(), manual).unwrap();
+        cfg.mysql_max_packet = "32M".into();
+        write_mysql_ini(&paths, &cfg).unwrap();
+        let my = fs::read_to_string(paths.mysql_cnf()).unwrap();
+        assert!(my.contains("max_connections=222"));
+        assert!(my.contains("; nota mía"));
+        assert!(my.contains("max_allowed_packet=32M"));
+        assert!(!my.contains("max_allowed_packet=1M"));
+        assert!(!my.contains("port=9999"));
+        assert!(my.contains(&format!("port={}", cfg.mysql_port)));
     }
 }

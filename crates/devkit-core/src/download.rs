@@ -1,4 +1,5 @@
 use crate::error::{Error, Result};
+use crate::paths::Paths;
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -462,6 +463,113 @@ pub fn composer_latest() -> Result<(String, String)> {
     ))
 }
 
+const CA_BUNDLE_URL: &str = "https://curl.se/ca/cacert.pem";
+const PEM_BEGIN_MARKER: &str = "-----BEGIN CERTIFICATE-----";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaBundleStatus {
+    Present,
+    Downloaded,
+    GitFallback,
+    Unavailable,
+}
+
+fn has_valid_pem_file(path: &Path) -> bool {
+    path.is_file()
+        && fs::read_to_string(path)
+            .map(|s| s.contains("BEGIN CERTIFICATE"))
+            .unwrap_or(false)
+}
+
+fn write_atomic(tmp_dir: &Path, dest: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::create_dir_all(tmp_dir)?;
+    let tmp_path = tmp_dir.join(format!("cacert-{}.pem.tmp", std::process::id()));
+    let mut f = fs::File::create(&tmp_path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    if fs::rename(&tmp_path, dest).is_err() {
+        fs::copy(&tmp_path, dest)?;
+        let _ = fs::remove_file(&tmp_path);
+    }
+    Ok(())
+}
+
+fn fetch_ca_bundle() -> Result<Vec<u8>> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .user_agent("DevKit/0.1 (+local-dev)")
+        .build();
+    let response = agent
+        .get(CA_BUNDLE_URL)
+        .call()
+        .map_err(|e| Error::Http(format!("{CA_BUNDLE_URL}: {e}")))?;
+    let mut bytes = Vec::new();
+    response.into_reader().read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn git_ca_bundle_path(paths: &Paths) -> PathBuf {
+    paths
+        .bin
+        .join("git")
+        .join("ucrt64")
+        .join("etc")
+        .join("ssl")
+        .join("certs")
+        .join("ca-bundle.crt")
+}
+
+pub fn ensure_ca_bundle_git_fallback(paths: &Paths) -> Result<bool> {
+    let dest = paths.ca_bundle();
+    if has_valid_pem_file(&dest) {
+        return Ok(true);
+    }
+    let git_ca = git_ca_bundle_path(paths);
+    if has_valid_pem_file(&git_ca) {
+        let bytes = fs::read(&git_ca)?;
+        write_atomic(&paths.tmp, &dest, &bytes)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn ensure_ca_bundle_with<F>(paths: &Paths, fetch: F) -> Result<CaBundleStatus>
+where
+    F: FnOnce() -> Result<Vec<u8>>,
+{
+    let dest = paths.ca_bundle();
+    if has_valid_pem_file(&dest) {
+        return Ok(CaBundleStatus::Present);
+    }
+    if let Ok(bytes) = fetch() {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            if text.contains(PEM_BEGIN_MARKER) {
+                write_atomic(&paths.tmp, &dest, &bytes)?;
+                return Ok(CaBundleStatus::Downloaded);
+            }
+        }
+    }
+    if ensure_ca_bundle_git_fallback(paths)? {
+        return Ok(CaBundleStatus::GitFallback);
+    }
+    Ok(CaBundleStatus::Unavailable)
+}
+
+pub fn ensure_ca_bundle_status(paths: &Paths) -> Result<CaBundleStatus> {
+    ensure_ca_bundle_with(paths, fetch_ca_bundle)
+}
+
+pub fn ensure_ca_bundle(paths: &Paths) -> Result<bool> {
+    Ok(!matches!(
+        ensure_ca_bundle_status(paths)?,
+        CaBundleStatus::Unavailable
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,5 +662,57 @@ mod tests {
         assert_eq!(fs::read(dest.join("nginx.exe")).unwrap(), b"nginx");
         assert_eq!(fs::read(dest.join("conf").join("nginx.conf")).unwrap(), b"conf");
         assert!(!dest.join("nginx-1.28.2").exists());
+    }
+
+    #[test]
+    fn ensure_ca_bundle_keeps_existing_valid_bundle() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::from_root(root.path().to_path_buf());
+        fs::create_dir_all(paths.ca_bundle().parent().unwrap()).unwrap();
+        let existing = b"-----BEGIN CERTIFICATE-----\nEXISTING\n-----END CERTIFICATE-----\n";
+        fs::write(paths.ca_bundle(), existing).unwrap();
+
+        let status = ensure_ca_bundle_with(&paths, || -> Result<Vec<u8>> {
+            panic!("no debe intentar red si el bundle ya existe");
+        })
+        .unwrap();
+        assert_eq!(status, CaBundleStatus::Present);
+        assert_eq!(fs::read(paths.ca_bundle()).unwrap(), existing);
+    }
+
+    #[test]
+    fn ensure_ca_bundle_validates_and_writes_downloaded_pem() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::from_root(root.path().to_path_buf());
+        let pem = b"-----BEGIN CERTIFICATE-----\nMOZILLA\n-----END CERTIFICATE-----\n";
+
+        let status = ensure_ca_bundle_with(&paths, || Ok(pem.to_vec())).unwrap();
+        assert_eq!(status, CaBundleStatus::Downloaded);
+        assert_eq!(fs::read(paths.ca_bundle()).unwrap(), pem);
+    }
+
+    #[test]
+    fn ensure_ca_bundle_falls_back_to_git_when_download_fails_or_invalid() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::from_root(root.path().to_path_buf());
+        let git_ca = git_ca_bundle_path(&paths);
+        fs::create_dir_all(git_ca.parent().unwrap()).unwrap();
+        let git_pem = b"-----BEGIN CERTIFICATE-----\nGITCA\n-----END CERTIFICATE-----\n";
+        fs::write(&git_ca, git_pem).unwrap();
+
+        let status =
+            ensure_ca_bundle_with(&paths, || Ok(b"<html>not a pem</html>".to_vec())).unwrap();
+        assert_eq!(status, CaBundleStatus::GitFallback);
+        assert_eq!(fs::read(paths.ca_bundle()).unwrap(), git_pem);
+    }
+
+    #[test]
+    fn ensure_ca_bundle_returns_unavailable_without_error_when_nothing_works() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::from_root(root.path().to_path_buf());
+
+        let status = ensure_ca_bundle_with(&paths, || Err(Error::msg("offline"))).unwrap();
+        assert_eq!(status, CaBundleStatus::Unavailable);
+        assert!(!paths.ca_bundle().exists());
     }
 }

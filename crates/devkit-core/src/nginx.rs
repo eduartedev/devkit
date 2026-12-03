@@ -384,16 +384,37 @@ pub fn write_mime_types(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
-pub fn write_all(paths: &Paths, cfg: &AppConfig, sites: &[Site]) -> Result<()> {
-    write_mime_types(paths)?;
-    write_fastcgi_params(paths)?;
+pub fn write_all(
+    paths: &Paths,
+    cfg: &AppConfig,
+    sites: &[Site],
+    preserve_manual: bool,
+) -> Result<()> {
     fs::create_dir_all(paths.nginx_sites())?;
     fs::create_dir_all(&paths.tmp)?;
-    let main = render_main(paths, cfg, sites)?;
-    fs::write(paths.nginx_conf(), main)?;
+    write_mime_types(paths)?;
+    write_fastcgi_params(paths)?;
+    write_conf(
+        &paths.nginx_conf(),
+        &render_main(paths, cfg, sites)?,
+        preserve_manual,
+    )?;
+    let wanted: std::collections::HashSet<&str> = sites
+        .iter()
+        .filter(|s| s.name != "default")
+        .map(|s| s.name.as_str())
+        .collect();
     for old in fs::read_dir(paths.nginx_sites())? {
         let old = old?;
-        if old.path().extension().and_then(|e| e.to_str()) == Some("conf") {
+        if old.path().extension().and_then(|e| e.to_str()) != Some("conf") {
+            continue;
+        }
+        let known = old
+            .path()
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| wanted.contains(stem));
+        if !known {
             fs::remove_file(old.path())?;
         }
     }
@@ -402,11 +423,22 @@ pub fn write_all(paths: &Paths, cfg: &AppConfig, sites: &[Site]) -> Result<()> {
             continue;
         }
         let body = render_site_http(paths, cfg, site)?;
-        fs::write(
-            paths.nginx_sites().join(format!("{}.conf", site.name)),
-            body,
+        write_conf(
+            &paths.nginx_sites().join(format!("{}.conf", site.name)),
+            &body,
+            preserve_manual,
         )?;
     }
+    Ok(())
+}
+
+fn write_conf(path: &Path, content: &str, preserve_manual: bool) -> Result<()> {
+    if let Ok(existing) = fs::read(path) {
+        if existing == content.as_bytes() || preserve_manual {
+            return Ok(());
+        }
+    }
+    fs::write(path, content)?;
     Ok(())
 }
 
@@ -591,5 +623,28 @@ mod tests {
             node_port: None,
         };
         assert!(render_site_http(&paths, &cfg(), &site).is_err());
+    }
+
+    #[test]
+    fn manual_vhost_edit_survives_preserve_but_not_force() {
+        let dir = std::env::temp_dir().join(format!("devkit-nginx-preserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::from_root(dir.clone());
+        let site = php_site(
+            "blog",
+            PathBuf::from(r"C:\DevKit\www\blog"),
+            "http://blog.test:8080",
+            false,
+        );
+        let sites = vec![site];
+        write_all(&paths, &cfg(), &sites, false).unwrap();
+        let conf = paths.nginx_sites().join("blog.conf");
+        let edited = format!("# edit manual\n{}", fs::read_to_string(&conf).unwrap());
+        fs::write(&conf, &edited).unwrap();
+        write_all(&paths, &cfg(), &sites, true).unwrap();
+        assert_eq!(fs::read_to_string(&conf).unwrap(), edited);
+        write_all(&paths, &cfg(), &sites, false).unwrap();
+        assert_ne!(fs::read_to_string(&conf).unwrap(), edited);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

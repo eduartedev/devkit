@@ -236,6 +236,10 @@ impl Paths {
         self.etc.join("ssl").join("devkit-key.pem")
     }
 
+    pub fn ca_bundle(&self) -> PathBuf {
+        self.etc.join("ssl").join("cacert.pem")
+    }
+
     pub fn posix(&self, path: &Path) -> String {
         path.to_string_lossy().replace('\\', "/")
     }
@@ -277,6 +281,15 @@ pub struct AppConfig {
     /// PATH de Windows: off | user | machine (todos los usuarios, requiere admin).
     #[serde(default)]
     pub path_scope: PathEnvScope,
+    /// Opciones de `etc/mysql/my.ini` gestionadas por DevKit (editables en el panel).
+    #[serde(default = "default_mysql_buffer_pool")]
+    pub mysql_buffer_pool_size: String,
+    #[serde(default = "default_mysql_max_packet")]
+    pub mysql_max_packet: String,
+    #[serde(default = "default_mysql_charset")]
+    pub mysql_charset: String,
+    #[serde(default = "default_mysql_collation")]
+    pub mysql_collation: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -315,6 +328,22 @@ pub const FASTCGI_TIMEOUT_MAX: u64 = 7200;
 
 fn default_fastcgi_timeout() -> u64 {
     60
+}
+
+fn default_mysql_buffer_pool() -> String {
+    "128M".into()
+}
+
+fn default_mysql_max_packet() -> String {
+    "64M".into()
+}
+
+fn default_mysql_charset() -> String {
+    "utf8mb4".into()
+}
+
+fn default_mysql_collation() -> String {
+    "utf8mb4_unicode_ci".into()
 }
 
 fn default_php_extensions() -> Vec<String> {
@@ -360,6 +389,10 @@ impl Default for AppConfig {
             auto_start_mode: AutoStartMode::Off,
             auto_start_services: Vec::new(),
             path_scope: PathEnvScope::Off,
+            mysql_buffer_pool_size: default_mysql_buffer_pool(),
+            mysql_max_packet: default_mysql_max_packet(),
+            mysql_charset: default_mysql_charset(),
+            mysql_collation: default_mysql_collation(),
         }
     }
 }

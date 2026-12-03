@@ -1,6 +1,7 @@
 use crate::download::{
-    composer_latest, download_verified, git_mingit_zip, github_latest_asset, node_lts_zip,
-    php_nts_from_releases, python_install_only_zip, untar_gz_safe, unzip_safe,
+    composer_latest, download_verified, ensure_ca_bundle_git_fallback, ensure_ca_bundle_status,
+    git_mingit_zip, github_latest_asset, node_lts_zip, php_nts_from_releases,
+    python_install_only_zip, untar_gz_safe, unzip_safe, CaBundleStatus,
 };
 use crate::error::{Error, Result};
 use crate::paths::{AppConfig, Paths};
@@ -70,6 +71,18 @@ pub fn run_setup(
     Ok(report)
 }
 
+fn report_ca_bundle(paths: &Paths, report: &mut SetupReport) -> Result<CaBundleStatus> {
+    let status = ensure_ca_bundle_status(paths)?;
+    let msg = match status {
+        CaBundleStatus::Present => "bundle CA: ya presente",
+        CaBundleStatus::Downloaded => "bundle CA: descargado",
+        CaBundleStatus::GitFallback => "bundle CA: usando el de Git",
+        CaBundleStatus::Unavailable => "bundle CA: no disponible",
+    };
+    report.push(msg);
+    Ok(status)
+}
+
 fn install_components(
     paths: &Paths,
     cfg: &AppConfig,
@@ -78,12 +91,16 @@ fn install_components(
     python_major: &str,
     report: &mut SetupReport,
 ) -> Result<()> {
+    let ca_status = report_ca_bundle(paths, report)?;
     install_nginx(paths, report)?;
     install_php(paths, php_major, cfg, report)?;
     install_mariadb(paths, cfg, report)?;
     install_adminer(paths, report)?;
     install_node(paths, report)?;
     install_git(paths, report)?;
+    if ca_status == CaBundleStatus::Unavailable && ensure_ca_bundle_git_fallback(paths)? {
+        report.push("bundle CA: usando el de Git");
+    }
     install_python(paths, python_major, report)?;
 
     if full {
@@ -179,6 +196,7 @@ pub fn install_php_version(
     force: bool,
 ) -> Result<Vec<String>> {
     let mut report = SetupReport { lines: Vec::new() };
+    report_ca_bundle(paths, &mut report)?;
     if force {
         let dir = paths.php_dir(major);
         if dir.exists() {
@@ -572,9 +590,14 @@ mod tests {
         write_file(&paths.bin.join("git").join("cmd").join("git.exe"), b"git");
         write_file(&paths.python_exe(&cfg.python_version), b"python");
         write_file(&paths.www.join("adminer").join("index.php"), b"<?php");
+        write_file(
+            &paths.ca_bundle(),
+            b"-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
+        );
 
         let report = run_setup(&paths, &cfg, false, None, None).unwrap();
         let text = report.lines.join("\n");
+        assert!(text.contains("bundle CA: ya presente"), "{text}");
         assert!(text.contains("nginx: ya instalado"), "{text}");
         assert!(text.contains("php 8.3: ya instalado"), "{text}");
         assert!(text.contains("mariadb: ya instalado"), "{text}");
@@ -589,6 +612,16 @@ mod tests {
         );
         assert_eq!(fs::read(paths.nginx_exe()).unwrap(), b"nginx");
         assert_eq!(fs::read(paths.composer()).unwrap(), b"composer");
+        let ini = fs::read_to_string(paths.php_dir(&cfg.php_version).join("php.ini")).unwrap();
+        let expected_ca = paths.posix(&paths.ca_bundle());
+        assert!(
+            ini.contains(&format!("curl.cainfo = \"{expected_ca}\"")),
+            "{ini}"
+        );
+        assert!(
+            ini.contains(&format!("openssl.cafile = \"{expected_ca}\"")),
+            "{ini}"
+        );
     }
 
     #[test]
@@ -608,6 +641,10 @@ mod tests {
         write_file(&paths.redis_server(), b"redis");
         write_file(&paths.mailpit(), b"mailpit");
         write_file(&paths.mkcert(), b"mkcert");
+        write_file(
+            &paths.ca_bundle(),
+            b"-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n",
+        );
 
         let report = run_setup(&paths, &cfg, true, None, None).unwrap();
         let text = report.lines.join("\n");
