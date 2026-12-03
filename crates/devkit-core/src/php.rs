@@ -140,6 +140,7 @@ pub fn build_devkit_php_block(
     cfg: &AppConfig,
     extensions: &[String],
     error_log_posix: &str,
+    ca_bundle_posix: &str,
 ) -> String {
     let ext = php_dir.join("ext");
     let ext_posix = ext.to_string_lossy().replace('\\', "/");
@@ -162,6 +163,8 @@ pub fn build_devkit_php_block(
         "log_errors = On".into(),
         "error_reporting = E_ALL".into(),
         format!("error_log = \"{error_log_posix}\""),
+        format!("curl.cainfo = \"{ca_bundle_posix}\""),
+        format!("openssl.cafile = \"{ca_bundle_posix}\""),
     ];
     let mut seen = BTreeSet::new();
     for name in extensions {
@@ -199,8 +202,15 @@ pub fn write_php_ini(paths: &Paths, php_dir: &Path, cfg: &AppConfig) -> Result<(
         cfg.php_extensions.clone()
     };
     let error_log = paths.posix(&paths.logs.join("php_error.log"));
+    let ca_bundle = paths.posix(&paths.ca_bundle());
     let mut body = cleaned.trim_end().to_string();
-    body.push_str(&build_devkit_php_block(php_dir, cfg, &exts, &error_log));
+    body.push_str(&build_devkit_php_block(
+        php_dir,
+        cfg,
+        &exts,
+        &error_log,
+        &ca_bundle,
+    ));
     fs::write(dest, body)?;
     Ok(())
 }
@@ -397,10 +407,13 @@ mod tests {
             &cfg,
             &["gd".into()],
             "C:/DevKit/logs/php_error.log",
+            "C:/DevKit/etc/ssl/cacert.pem",
         );
         assert!(block.contains("extension=gd"));
         assert!(block.contains("; DevKit"));
         assert!(block.contains("error_log = \"C:/DevKit/logs/php_error.log\""));
+        assert!(block.contains("curl.cainfo = \"C:/DevKit/etc/ssl/cacert.pem\""));
+        assert!(block.contains("openssl.cafile = \"C:/DevKit/etc/ssl/cacert.pem\""));
         assert!(block.contains("log_errors = On"));
         assert!(block.contains("session.upload_progress.enabled = 0"));
     }

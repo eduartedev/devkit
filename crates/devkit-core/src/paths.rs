@@ -236,6 +236,10 @@ impl Paths {
         self.etc.join("ssl").join("devkit-key.pem")
     }
 
+    pub fn ca_bundle(&self) -> PathBuf {
+        self.etc.join("ssl").join("cacert.pem")
+    }
+
     pub fn posix(&self, path: &Path) -> String {
         path.to_string_lossy().replace('\\', "/")
     }
