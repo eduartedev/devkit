@@ -204,7 +204,7 @@ export default function App() {
   const [appDraft, setAppDraft] = useState<AppSettings | null>(null);
   const [appError, setAppError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.3.1");
   const [updates, setUpdates] = useState<UpdateCandidate[]>([]);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [updateJobOpen, setUpdateJobOpen] = useState(false);
