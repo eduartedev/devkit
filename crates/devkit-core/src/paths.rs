@@ -72,6 +72,9 @@ impl Paths {
             &self.bin.join("node"),
             &self.bin.join("git"),
             &self.bin.join("composer"),
+            &self.bin.join("rust"),
+            &self.bin.join("ruby"),
+            &self.data.join("composer"),
         ] {
             fs::create_dir_all(dir)?;
         }
@@ -197,13 +200,45 @@ impl Paths {
         self.bin.join("composer").join("composer.phar")
     }
 
+    /// COMPOSER_HOME portable (paquetes globales como `laravel`).
+    pub fn composer_home(&self) -> PathBuf {
+        self.data.join("composer")
+    }
+
+    /// Binarios de `composer global` (`laravel.bat`, etc.).
+    pub fn composer_global_bin(&self) -> PathBuf {
+        self.composer_home().join("vendor").join("bin")
+    }
+
+    /// Toolchain Rust portable (componentes fusionados estilo rustup).
+    pub fn rust_dir(&self) -> PathBuf {
+        self.bin.join("rust")
+    }
+
+    pub fn cargo_exe(&self) -> PathBuf {
+        self.rust_dir().join("bin").join("cargo.exe")
+    }
+
+    pub fn rustc_exe(&self) -> PathBuf {
+        self.rust_dir().join("bin").join("rustc.exe")
+    }
+
+    /// Ruby + MSYS2/devkit (instalador Inno de RubyInstaller en `bin/ruby`).
+    pub fn ruby_dir(&self) -> PathBuf {
+        self.bin.join("ruby")
+    }
+
+    pub fn ruby_exe(&self) -> PathBuf {
+        self.ruby_dir().join("bin").join("ruby.exe")
+    }
+
     /// `composer.bat` para que `composer` resuelva en PATH (`bin/composer` ya va en PATH).
     /// Usa el `php` primero en PATH, que dentro de DevKit es el PHP activo.
     pub fn ensure_composer_shim(&self) -> Result<()> {
         if !self.composer().is_file() {
             return Ok(());
         }
-        const SHIM: &str = "@echo off\r\nphp \"%~dp0composer.phar\" %*\r\n";
+        const SHIM: &str = "@echo off\r\nset \"COMPOSER_HOME=%~dp0..\\..\\data\\composer\"\r\nphp \"%~dp0composer.phar\" %*\r\n";
         let bat = self.bin.join("composer").join("composer.bat");
         if fs::read_to_string(&bat).ok().as_deref() == Some(SHIM) {
             return Ok(());

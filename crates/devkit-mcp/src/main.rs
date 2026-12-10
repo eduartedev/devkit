@@ -9,6 +9,7 @@ use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt,
 };
 use serde::Deserialize;
+use std::time::Duration;
 
 #[derive(Clone)]
 struct DevKitLogs {
@@ -133,10 +134,100 @@ impl ServerHandler for DevKitLogs {
     }
 }
 
+/// PID del proceso que nos lanzó (Cursor). Si muere y nosotros seguimos, somos huérfanos.
+fn parent_pid() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let me = std::process::id();
+            let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+            while ok {
+                if entry.th32ProcessID == me {
+                    let _ = CloseHandle(snap);
+                    return Some(entry.th32ParentProcessID);
+                }
+                ok = Process32NextW(snap, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snap);
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+        // pid (comm) state ppid ...
+        let after_comm = stat.rsplit_once(')')?.1;
+        after_comm.split_whitespace().nth(1)?.parse().ok()
+    }
+}
+
+/// ¿El cliente cerró el pipe stdio? No lee bytes (el protocolo MCP sigue dueño de stdin).
+fn stdin_client_gone() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+        use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+        use windows::Win32::System::Pipes::PeekNamedPipe;
+        unsafe {
+            let Ok(handle) = GetStdHandle(STD_INPUT_HANDLE) else {
+                return false;
+            };
+            if GetFileType(handle) != FILE_TYPE_PIPE {
+                return false;
+            }
+            PeekNamedPipe(handle, None, 0, None, None, None).is_err()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // En Unix suele bastar el watchdog del padre; no leemos stdin (es del protocolo MCP).
+        false
+    }
+}
+
+fn spawn_orphan_watchdog() {
+    let Some(ppid) = parent_pid() else {
+        return;
+    };
+    std::thread::Builder::new()
+        .name("mcp-orphan-watch".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            if !devkit_core::ports::process_alive_fast(ppid) || stdin_client_gone() {
+                // shortcut: exit brusco si el cliente murió; upgrade si rmcp expone cancel limpio
+                std::process::exit(0);
+            }
+        })
+        .ok();
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    spawn_orphan_watchdog();
     let kit = devkit_core::DevKit::load().map_err(|e| format!("DevKit::load: {e}"))?;
     let service = DevKitLogs::new(kit.paths.clone()).serve(stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_pid_is_nonzero() {
+        let ppid = parent_pid().expect("debe haber padre");
+        assert_ne!(ppid, 0);
+        assert_ne!(ppid, std::process::id());
+    }
 }

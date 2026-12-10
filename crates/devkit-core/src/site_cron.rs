@@ -277,6 +277,47 @@ pub fn disable_all(paths: &Paths) -> Result<Vec<String>> {
     Ok(report)
 }
 
+fn save_manifest(project: &Path, man: &CronManifest) -> Result<()> {
+    let p = marker_path(project);
+    if man.jobs.is_empty() {
+        if p.exists() {
+            fs::remove_file(&p)?;
+        }
+        return Ok(());
+    }
+    fs::write(&p, toml::to_string(man)?)?;
+    Ok(())
+}
+
+pub fn upsert_job(paths: &Paths, site: &str, job: CronJob) -> Result<()> {
+    let safe = parse_site_name(site)?;
+    let root = site_root(paths, &safe)?;
+    let mut man = load_manifest(&root)?;
+    validate_job(&job)?;
+    if let Some(existing) = man.jobs.iter_mut().find(|j| j.id == job.id) {
+        *existing = job;
+    } else {
+        man.jobs.push(job);
+    }
+    validate_manifest(&man)?;
+    save_manifest(&root, &man)
+}
+
+pub fn remove_job(paths: &Paths, site: &str, job_id: &str) -> Result<bool> {
+    let safe = parse_site_name(site)?;
+    let root = site_root(paths, &safe)?;
+    let mut man = load_manifest(&root)?;
+    let before = man.jobs.len();
+    man.jobs.retain(|j| j.id != job_id);
+    if man.jobs.len() == before {
+        return Ok(false);
+    }
+    validate_manifest(&man)?;
+    save_manifest(&root, &man)?;
+    let _ = delete_task(&task_name(&safe, job_id));
+    Ok(true)
+}
+
 pub fn run_job(
     paths: &Paths,
     cfg: &AppConfig,

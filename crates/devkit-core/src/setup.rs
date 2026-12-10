@@ -9,6 +9,8 @@ use crate::php::{write_default_index, write_mysql_ini, write_php_ini, write_redi
 use crate::secrets::redis_password;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
+use std::process::Command;
 
 const NGINX_URL: &str = "https://nginx.org/download/nginx-1.28.2.zip";
 const NGINX_SHA: &str = "6af87a4a0968111ff22a9bc75e32f4abb01ca2fe8c8ee3507d344fdbded8f7ad";
@@ -430,6 +432,36 @@ fn install_python(paths: &Paths, major: &str, report: &mut SetupReport) -> Resul
     Ok(())
 }
 
+/// Instala cualquier componente del registro (`components::COMPONENTS`)
+/// y devuelve las líneas del reporte. PHP/Python instalan la versión de `config.toml`.
+pub fn install_component(paths: &Paths, cfg: &AppConfig, id: &str) -> Result<Vec<String>> {
+    crate::components::get(id)?;
+    let mut report = SetupReport { lines: Vec::new() };
+    match id {
+        "nginx" => install_nginx(paths, &mut report)?,
+        "php" => {
+            let v = cfg.php_version.clone();
+            install_php(paths, &v, cfg, &mut report)?
+        }
+        "mariadb" => install_mariadb(paths, cfg, &mut report)?,
+        "node" => install_node(paths, &mut report)?,
+        "python" => {
+            let v = cfg.python_version.clone();
+            install_python(paths, &v, &mut report)?
+        }
+        "git" => install_git(paths, &mut report)?,
+        "composer" => install_composer(paths, &mut report)?,
+        "redis" => install_redis(paths, cfg, &mut report)?,
+        "mailpit" => install_mailpit(paths, &mut report)?,
+        "mkcert" => install_mkcert(paths, &mut report)?,
+        "rust" => install_rust(paths, &mut report)?,
+        "ruby" => install_ruby(paths, &mut report)?,
+        "laravel-cli" => install_laravel_cli(paths, cfg, &mut report)?,
+        _ => unreachable!(),
+    }
+    Ok(report.lines)
+}
+
 fn install_composer(paths: &Paths, report: &mut SetupReport) -> Result<()> {
     if paths.composer().exists() {
         report.push("composer: ya instalado");
@@ -450,6 +482,190 @@ fn install_composer(paths: &Paths, report: &mut SetupReport) -> Result<()> {
     paths.ensure_composer_shim()?;
     report.push("composer: instalado");
     Ok(())
+}
+
+/// Toolchain Rust (rustc + cargo + std + mingw) en `bin/rust`, sin rust-docs.
+/// Cada tarball de componente trae `<comp>/` con `bin|lib|share|etc` dentro;
+/// se fusionan los contenidos en la raíz del toolchain (layout tipo rustup).
+fn install_rust(paths: &Paths, report: &mut SetupReport) -> Result<()> {
+    if paths.cargo_exe().exists() && paths.rustc_exe().exists() {
+        report.push("rust: ya instalado");
+        return Ok(());
+    }
+    let components = crate::download::rust_toolchain_components()?;
+    fs::create_dir_all(&paths.rust_dir())?;
+    for (name, url, sha) in components {
+        report.push(format!("rust {name}: descargando…"));
+        let archive = paths.tmp.join(format!("rust-{name}.tar.gz"));
+        download_verified(&url, &archive, Some(&sha))?;
+        let dest = paths.tmp.join(format!("rust-x-{name}"));
+        if dest.exists() {
+            fs::remove_dir_all(&dest)?;
+        }
+        untar_gz_safe(&archive, &dest)?;
+        merge_rust_component(&dest, &paths.rust_dir())?;
+        let _ = fs::remove_dir_all(&dest);
+        let _ = fs::remove_file(&archive);
+    }
+    if !paths.cargo_exe().exists() || !paths.rustc_exe().exists() {
+        return Err(Error::msg(
+            "cargo.exe/rustc.exe no aparecieron tras instalar Rust",
+        ));
+    }
+    ensure_rust_as(paths);
+    report.push("rust: instalado (bin/rust, toolchain windows-gnu autocontenido)");
+    Ok(())
+}
+
+/// El `dlltool` self-contained de windows-gnu busca `as` junto a sí mismo
+/// (no por PATH). Se lo damos copiando el `as.exe` del MSYS2/ucrt64 de Ruby.
+/// Devuelve true si quedó disponible.
+pub fn ensure_rust_as(paths: &Paths) -> bool {
+    if !paths.cargo_exe().is_file() {
+        return false;
+    }
+    let sc = paths
+        .rust_dir()
+        .join("lib")
+        .join("rustlib")
+        .join("x86_64-pc-windows-gnu")
+        .join("bin")
+        .join("self-contained");
+    let dst = sc.join("as");
+    if dst.exists() {
+        return true;
+    }
+    let src = paths
+        .bin
+        .join("ruby")
+        .join("msys64")
+        .join("ucrt64")
+        .join("bin")
+        .join("as.exe");
+    if !src.is_file() {
+        return false;
+    }
+    fs::create_dir_all(&sc).is_ok() && fs::copy(&src, &dst).is_ok()
+}
+
+/// Cada tarball trae `<comp>-<ver>-<triple>/<payload>/{bin,lib,share,etc}`;
+/// el contenido del payload se fusiona en la raíz del toolchain.
+fn merge_rust_component(extract: &Path, toolchain: &Path) -> Result<()> {
+    for entry in fs::read_dir(extract)? {
+        let top = entry?.path();
+        if !top.is_dir() {
+            continue;
+        }
+        if is_rust_payload(&top) {
+            copy_dir_contents(&top, toolchain)?;
+            continue;
+        }
+        for sub in fs::read_dir(&top)?.flatten() {
+            let p = sub.path();
+            if p.is_dir() && is_rust_payload(&p) {
+                copy_dir_contents(&p, toolchain)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_rust_payload(dir: &Path) -> bool {
+    ["bin", "lib", "share", "etc"]
+        .iter()
+        .any(|m| dir.join(m).is_dir())
+}
+
+/// Ruby + MSYS2/devkit: instalador Inno de RubyInstaller en modo silencioso.
+fn install_ruby(paths: &Paths, report: &mut SetupReport) -> Result<()> {
+    if paths.ruby_exe().exists() {
+        report.push("ruby: ya instalado");
+        return Ok(());
+    }
+    report.push("ruby: buscando RubyInstaller con devkit…");
+    let (url, sha) =
+        github_latest_asset("oneclick/rubyinstaller2", &["devkit-", "-x64.exe"])?;
+    let exe = paths.tmp.join("rubyinstaller-devkit.exe");
+    download_verified(&url, &exe, sha.as_deref())?;
+    if paths.ruby_dir().exists() {
+        fs::remove_dir_all(&paths.ruby_dir())?;
+    }
+    report.push("ruby: instalando en bin/ruby (Inno silencioso, puede tardar)…");
+    let mut cmd = Command::new(&exe);
+    cmd.args([
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/CURRENTUSER",
+        "/TASKS=noassocfiles,nomodpath,noridkinstall",
+    ])
+    .arg(format!("/DIR={}", paths.ruby_dir().display()));
+    let status = crate::win_spawn::status_silent(&mut cmd)?;
+    if !status.success() {
+        return Err(Error::msg("el instalador de Ruby falló"));
+    }
+    if !paths.ruby_exe().exists() {
+        return Err(Error::msg("ruby.exe no apareció en bin/ruby"));
+    }
+    if ensure_rust_as(paths) {
+        report.push("rust: `as` de MSYS2 enlazado para dlltool");
+    }
+    report.push(
+        "ruby: instalado (bin/ruby con MSYS2). Si compilas gems nativos, ejecuta `ridk install` una vez en la terminal DevKit",
+    );
+    Ok(())
+}
+
+/// `laravel` global de Composer (COMPOSER_HOME portable en data/composer).
+fn install_laravel_cli(paths: &Paths, cfg: &AppConfig, report: &mut SetupReport) -> Result<()> {
+    if laravel_cli_installed(paths) {
+        report.push("laravel-cli: ya instalado");
+        return Ok(());
+    }
+    let php = paths.php_exe(&cfg.php_version);
+    if !php.exists() {
+        return Err(Error::msg("laravel-cli necesita PHP instalado"));
+    }
+    if !paths.composer().exists() {
+        return Err(Error::msg("laravel-cli necesita Composer instalado"));
+    }
+    report.push("laravel-cli: composer global require laravel/installer…");
+    let status = composer_global_cmd(
+        paths,
+        cfg,
+        &["global", "require", "laravel/installer", "--no-interaction"],
+    )?;
+    if !status || !laravel_cli_installed(paths) {
+        return Err(Error::msg(
+            "no se pudo instalar laravel/installer vía composer global",
+        ));
+    }
+    report.push("laravel-cli: instalado (`laravel new …` en la terminal DevKit)");
+    Ok(())
+}
+
+pub fn laravel_cli_installed(paths: &Paths) -> bool {
+    let bin = paths.composer_global_bin();
+    bin.join("laravel.bat").exists() || bin.join("laravel").exists()
+}
+
+/// `composer global update` (actualiza los paquetes globales, p. ej. laravel/installer).
+pub fn update_composer_global(paths: &Paths, cfg: &AppConfig) -> Result<bool> {
+    composer_global_cmd(paths, cfg, &["global", "update"])
+}
+
+fn composer_global_cmd(paths: &Paths, cfg: &AppConfig, args: &[&str]) -> Result<bool> {
+    let php = paths.php_exe(&cfg.php_version);
+    if !php.exists() {
+        return Err(Error::msg("no hay php.exe para composer global"));
+    }
+    let mut cmd = Command::new(&php);
+    cmd.arg(paths.composer()).args(args).env(
+        "COMPOSER_HOME",
+        paths.composer_home(),
+    );
+    let status = crate::win_spawn::status_silent(&mut cmd)?;
+    Ok(status.success())
 }
 
 pub fn list_php_versions(paths: &Paths) -> Result<Vec<String>> {

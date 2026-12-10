@@ -33,6 +33,45 @@ pub fn devkit_path_dirs(paths: &Paths, cfg: &AppConfig) -> Vec<String> {
     }
     if paths.composer().is_file() {
         push_dir(&mut out, paths.bin.join("composer"));
+        let global_bin = paths.composer_global_bin();
+        if global_bin.is_dir() {
+            push_dir(&mut out, global_bin);
+        }
+    }
+    // OJO con el orden: bin/rust/bin lleva libwinpthread/libgcc_s_seh propias
+    // que romperían (en silencio) a cc1/as/ld de MSYS2 si van primero en PATH.
+    // Por eso el ucrt64 de Ruby encabeza la lista; rust/bin va después (sus
+    // DLLs las carga rustc desde su propio directorio, no desde PATH).
+    let ucrt = paths
+        .bin
+        .join("ruby")
+        .join("msys64")
+        .join("ucrt64")
+        .join("bin");
+    if ucrt.join("gcc.exe").is_file() {
+        push_dir(&mut out, ucrt);
+        let usr = paths.bin.join("ruby").join("msys64").join("usr").join("bin");
+        if usr.is_dir() {
+            push_dir(&mut out, usr);
+        }
+    }
+    if paths.cargo_exe().is_file() {
+        push_dir(&mut out, paths.rust_dir().join("bin"));
+        // rustc busca `dlltool.exe`/el linker gcc por PATH; sin Ruby, el
+        // self-contained de rust-mingw es el único proveedor (solo enlaza).
+        let sc = paths
+            .rust_dir()
+            .join("lib")
+            .join("rustlib")
+            .join("x86_64-pc-windows-gnu")
+            .join("bin")
+            .join("self-contained");
+        if sc.is_dir() {
+            push_dir(&mut out, sc);
+        }
+    }
+    if paths.ruby_exe().is_file() {
+        push_dir(&mut out, paths.ruby_dir().join("bin"));
     }
     out
 }
