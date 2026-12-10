@@ -169,6 +169,15 @@ async fn stop_service(state: State<'_, KitState>, id: String) -> Result<StackSta
 }
 
 #[tauri::command]
+async fn restart_service(state: State<'_, KitState>, id: String) -> Result<StackStatus, String> {
+    with_heavy(&state, &format!("restart:{id}"), move |kit| {
+        kit.restart_service(&id).map_err(map_err)?;
+        kit.status_light().map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn reload_sites(state: State<'_, KitState>) -> Result<StackStatus, String> {
     with_heavy(&state, "reload", |kit| {
         kit.reload_sites().map_err(map_err)?;
@@ -248,6 +257,46 @@ async fn setup_stack(
     with_heavy(&state, "setup", move |kit| {
         kit.setup(full, php.as_deref(), python.as_deref())
             .map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn components_list(
+    state: State<'_, KitState>,
+) -> Result<Vec<devkit_core::ComponentInfo>, String> {
+    with_kit(&state, |kit| kit.components().map_err(map_err)).await
+}
+
+#[tauri::command]
+async fn component_install(
+    state: State<'_, KitState>,
+    id: String,
+) -> Result<Vec<String>, String> {
+    with_heavy(&state, "component-install", move |kit| {
+        kit.component_install(&id).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn component_remove(
+    state: State<'_, KitState>,
+    id: String,
+) -> Result<Vec<String>, String> {
+    with_heavy(&state, "component-remove", move |kit| {
+        kit.component_remove(&id).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn component_update(
+    state: State<'_, KitState>,
+    id: String,
+) -> Result<Vec<String>, String> {
+    with_heavy(&state, "component-update", move |kit| {
+        kit.component_update(&id).map_err(map_err)
     })
     .await
 }
@@ -657,6 +706,7 @@ pub fn run() {
             stop_all,
             start_service,
             stop_service,
+            restart_service,
             reload_sites,
             open_terminal,
             adminer_url,
@@ -668,6 +718,10 @@ pub fn run() {
             create_site,
             delete_site,
             setup_stack,
+            components_list,
+            component_install,
+            component_remove,
+            component_update,
             php_versions,
             use_php,
             python_versions,

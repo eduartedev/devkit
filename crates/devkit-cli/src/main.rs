@@ -89,6 +89,11 @@ enum Commands {
         #[command(subcommand)]
         cmd: UpdateCmd,
     },
+    /// Componentes instalables: lista, instala, quita o actualiza (rust, ruby, laravel-cli, redis…)
+    Component {
+        #[command(subcommand)]
+        cmd: ComponentCmd,
+    },
     #[command(hide = true)]
     DnsServe,
 }
@@ -154,6 +159,18 @@ enum CronCmd {
         site: String,
         job: String,
     },
+}
+
+#[derive(Subcommand)]
+enum ComponentCmd {
+    /// Lista componentes y si están instalados
+    List,
+    /// Instala un componente (nginx, php, mariadb, node, python, git, composer, redis, mailpit, mkcert, rust, ruby, laravel-cli)
+    Install { id: String },
+    /// Quita un componente (MariaDB conserva data/mysql)
+    Remove { id: String },
+    /// Actualiza un componente "latest" (rust, ruby, laravel-cli, redis, mailpit, mkcert, git, composer)
+    Update { id: String },
 }
 
 #[derive(Subcommand)]
@@ -446,6 +463,35 @@ fn run() -> devkit_core::Result<()> {
                         "no"
                     }
                 );
+            }
+        },
+        Commands::Component { cmd } => match cmd {
+            ComponentCmd::List => {
+                for c in kit.components()? {
+                    let kind = match c.kind {
+                        devkit_core::ComponentKind::Core => "core",
+                        devkit_core::ComponentKind::Optional => "opcional",
+                        devkit_core::ComponentKind::Tool => "herramienta",
+                    };
+                    let state = if c.installed { "instalado" } else { "—" };
+                    let upd = if c.updatable { " (actualizable)" } else { "" };
+                    println!("{:<12} {:<12} {:<10}{}", c.id, kind, state, upd);
+                }
+            }
+            ComponentCmd::Install { id } => {
+                for line in kit.component_install(&id)? {
+                    println!("{line}");
+                }
+            }
+            ComponentCmd::Remove { id } => {
+                for line in kit.component_remove(&id)? {
+                    println!("{line}");
+                }
+            }
+            ComponentCmd::Update { id } => {
+                for line in kit.component_update(&id)? {
+                    println!("{line}");
+                }
             }
         },
         Commands::DnsServe => {

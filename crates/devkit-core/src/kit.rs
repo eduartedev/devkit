@@ -81,11 +81,133 @@ impl DevKit {
         Ok(report.lines)
     }
 
+    /// Estado de todos los componentes (core, opcionales y herramientas).
+    pub fn components(&self) -> Result<Vec<crate::components::ComponentInfo>> {
+        Ok(crate::components::list(&self.paths, &self.config))
+    }
+
+    /// Instala un componente (`devkit component install <id>` / panel).
+    pub fn component_install(&mut self, id: &str) -> Result<Vec<String>> {
+        let mut lines = crate::setup::install_component(&self.paths, &self.config, id)?;
+        if crate::setup::ensure_rust_as(&self.paths) {
+            lines.push("rust: `as` de MSYS2 enlazado para dlltool".into());
+        }
+        self.paths.ensure()?;
+        self.reload_sites()?;
+        let _ = crate::path_env::sync_configured(&self.paths, &self.config);
+        Ok(lines)
+    }
+
+    /// Quita un componente. MariaDB conserva `data/mysql`; PHP/Python borran
+    /// todas las versiones de `bin/php` / `bin/python`.
+    pub fn component_remove(&mut self, id: &str) -> Result<Vec<String>> {
+        crate::components::get(id)?;
+        self.stop_component_services(id)?;
+        let mut lines = crate::components::remove_files(&self.paths, id)?;
+        lines.push(format!("{id}: quitado"));
+        self.paths.ensure()?;
+        self.reload_sites()?;
+        let _ = crate::path_env::sync_configured(&self.paths, &self.config);
+        Ok(lines)
+    }
+
+    /// Actualiza un componente "latest" (Rust, Ruby, Laravel CLI, Redis…).
+    /// PHP/Python/Node se actualizan con `devkit update`; nginx/MariaDB son
+    /// versiones fijadas y se reinstalan con `devkit setup`.
+    pub fn component_update(&mut self, id: &str) -> Result<Vec<String>> {
+        let def = *crate::components::get(id)?;
+        if !def.updatable {
+            return Err(Error::msg(format!(
+                "{id} no se actualiza como componente (PHP/Python/Node: `devkit update`; nginx/MariaDB: versión fijada)"
+            )));
+        }
+        if id == "laravel-cli" {
+            if crate::setup::laravel_cli_installed(&self.paths)
+                && crate::setup::update_composer_global(&self.paths, &self.config)
+                    .unwrap_or(false)
+            {
+                return Ok(vec!["laravel-cli: composer global update".into()]);
+            }
+            // Si el update falla, reinstalación limpia.
+            let mut lines = crate::components::remove_files(&self.paths, id)?;
+            lines.extend(crate::setup::install_component(
+                &self.paths,
+                &self.config,
+                id,
+            )?);
+            self.paths.ensure()?;
+            self.reload_sites()?;
+            let _ = crate::path_env::sync_configured(&self.paths, &self.config);
+            return Ok(lines);
+        }
+        let mut lines = Vec::new();
+        if crate::components::list(&self.paths, &self.config)
+            .iter()
+            .any(|c| c.id == id && c.installed)
+        {
+            self.stop_component_services(id)?;
+            lines.extend(crate::components::remove_files(&self.paths, id)?);
+        }
+        lines.extend(crate::setup::install_component(
+            &self.paths,
+            &self.config,
+            id,
+        )?);
+        self.paths.ensure()?;
+        self.reload_sites()?;
+        let _ = crate::path_env::sync_configured(&self.paths, &self.config);
+        Ok(lines)
+    }
+
+    /// Para los servicios del stack afectados por un componente antes de borrarlo.
+    fn stop_component_services(&mut self, id: &str) -> Result<()> {
+        let specs = self.specs().unwrap_or_default();
+        let targets: Vec<ServiceSpec> = match id {
+            "python" => specs
+                .into_iter()
+                .filter(|s| s.id.starts_with("python-"))
+                .collect(),
+            "node" => specs
+                .into_iter()
+                .filter(|s| s.id.starts_with("node-"))
+                .collect(),
+            "nginx" | "php" | "mariadb" | "redis" | "mailpit" => specs
+                .into_iter()
+                .filter(|s| s.id == id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        for spec in targets {
+            if spec.id == "mariadb" {
+                let creds = mysql_credentials(&self.paths).unwrap_or(DbCredentials {
+                    user: "root".into(),
+                    password: String::new(),
+                });
+                let _ = self.supervisor.stop_mysql_admin(
+                    &spec,
+                    &self.paths.mysqladmin(),
+                    &creds.user,
+                    &creds.password,
+                );
+            } else {
+                let _ = self.supervisor.stop(&spec);
+            }
+        }
+        Ok(())
+    }
+
     pub fn specs(&self) -> Result<Vec<ServiceSpec>> {
         let mut specs = Vec::new();
-        specs.push(self.spec_nginx()?);
-        specs.push(self.spec_php()?);
-        specs.push(self.spec_mariadb()?);
+        // Los componentes core solo aparecen si están instalados (se pueden quitar).
+        if self.paths.nginx_exe().is_file() {
+            specs.push(self.spec_nginx()?);
+        }
+        if self.paths.php_cgi(&self.config.php_version).is_file() {
+            specs.push(self.spec_php()?);
+        }
+        if self.paths.mysqld().is_file() {
+            specs.push(self.spec_mariadb()?);
+        }
         if self.paths.redis_server().exists() {
             specs.push(self.spec_redis()?);
         }
@@ -132,6 +254,9 @@ impl DevKit {
             .as_deref()
             .ok_or_else(|| Error::msg(format!("sitio Python '{}' sin runtime", site.name)))?;
         let runtime = PythonRuntime::parse(runtime_str)?;
+        if !self.any_python_installed() {
+            return Ok(None);
+        }
         let port = site
             .python_port
             .ok_or_else(|| Error::msg(format!("sitio Python '{}' sin puerto", site.name)))?;
@@ -163,6 +288,9 @@ impl DevKit {
             .as_deref()
             .ok_or_else(|| Error::msg(format!("sitio Node '{}' sin runtime", site.name)))?;
         let _runtime = NodeRuntime::parse(runtime_str)?;
+        if !self.paths.node_exe().is_file() {
+            return Ok(None);
+        }
         let port = site
             .node_port
             .ok_or_else(|| Error::msg(format!("sitio Node '{}' sin puerto", site.name)))?;
@@ -292,9 +420,22 @@ impl DevKit {
         self.reload_sites_inner(true)
     }
 
+    /// `true` si hay algún Python instalado en `bin/python` (componente no quitado).
+    fn any_python_installed(&self) -> bool {
+        fs::read_dir(self.paths.bin.join("python"))
+            .map(|it| {
+                it.flatten()
+                    .any(|e| e.path().is_dir() && e.path().join("python.exe").is_file())
+            })
+            .unwrap_or(false)
+    }
+
     fn reload_sites_inner(&mut self, preserve_manual: bool) -> Result<Vec<crate::model::Site>> {
         write_mysql_ini(&self.paths, &self.config)?;
-        write_php_ini(&self.paths, &self.paths.php_dir(&self.config.php_version), &self.config)?;
+        let php_ver = self.config.php_version.clone();
+        if self.paths.php_cgi(&php_ver).is_file() {
+            write_php_ini(&self.paths, &self.paths.php_dir(&php_ver), &self.config)?;
+        }
         if self.paths.redis_password_file().exists() || self.paths.redis_server().exists() {
             let pw = redis_password(&self.paths)?;
             write_redis_conf(&self.paths, &self.config, &pw)?;
@@ -1125,6 +1266,13 @@ impl DevKit {
             );
         }
         self.supervisor.stop(&spec)
+    }
+
+    /// Reinicia un servicio (o grupo `python`/`node`): stop + start detach.
+    pub fn restart_service(&mut self, id: &str) -> Result<()> {
+        self.stop_service(id)?;
+        self.start_service(id, true)?;
+        Ok(())
     }
 
     pub fn use_php(&mut self, version: &str) -> Result<()> {

@@ -1,4 +1,5 @@
 pub mod bind;
+pub mod components;
 pub mod config_export {
     pub use crate::paths::AppConfig;
 }
@@ -34,6 +35,7 @@ pub mod watch;
 pub mod win_spawn;
 pub mod model;
 
+pub use components::{ComponentInfo, ComponentKind};
 pub use error::{Error, Result};
 pub use kit::DevKit;
 pub use mcp_build::{build_mcp_release, mcp_exe_info, McpExeInfo};
