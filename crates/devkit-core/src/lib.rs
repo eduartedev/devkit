@@ -44,5 +44,5 @@ pub use paths::{AppConfig, AppSettings, AutoStartMode, PathEnvScope, Paths};
 pub use php::{MysqlSettings, PhpExtensionInfo};
 pub use secrets::DbCredentials;
 pub use ports::{PortCheck, PortOwner, PortProcess, PortsSettings};
-pub use site_cron::{CronJobInfo, CronManifest};
+pub use site_cron::{CronEvery, CronJob, CronJobInfo, CronManifest};
 pub use update::{UpdateCache, UpdateCandidate, UpdateComponent, UpdateKind};

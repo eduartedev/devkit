@@ -413,6 +413,27 @@ async fn cron_sync(
 }
 
 #[tauri::command]
+async fn cron_save_job(
+    state: State<'_, KitState>,
+    site: String,
+    job: devkit_core::CronJob,
+) -> Result<(), String> {
+    with_kit(&state, move |kit| kit.cron_save_job(&site, job).map_err(map_err)).await
+}
+
+#[tauri::command]
+async fn cron_remove_job(
+    state: State<'_, KitState>,
+    site: String,
+    job_id: String,
+) -> Result<bool, String> {
+    with_kit(&state, move |kit| {
+        kit.cron_remove_job(&site, &job_id).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn enable_ssl(state: State<'_, KitState>) -> Result<String, String> {
     with_heavy(&state, "ssl", |kit| kit.enable_ssl().map_err(map_err)).await
 }
@@ -734,6 +755,8 @@ pub fn run() {
             update_schedule_status,
             cron_list,
             cron_sync,
+            cron_save_job,
+            cron_remove_job,
             enable_ssl,
             pack_portable,
             open_in_browser

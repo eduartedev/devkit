@@ -1721,6 +1721,14 @@ impl DevKit {
         }
     }
 
+    pub fn cron_save_job(&self, site: &str, job: crate::site_cron::CronJob) -> Result<()> {
+        crate::site_cron::upsert_job(&self.paths, site, job)
+    }
+
+    pub fn cron_remove_job(&self, site: &str, job_id: &str) -> Result<bool> {
+        crate::site_cron::remove_job(&self.paths, site, job_id)
+    }
+
     pub fn cron_disable(&self, site: Option<&str>) -> Result<Vec<String>> {
         match site {
             Some(s) => crate::site_cron::disable_site(&self.paths, s),
