@@ -123,6 +123,47 @@ type UpdateCandidate = {
   detail: string;
 };
 
+type CronEvery = "daily" | "hourly" | "weekly";
+type CronJobInfo = {
+  site: string;
+  id: string;
+  every: string;
+  at: string;
+  argv: string[];
+  task_name: string;
+  registered: boolean;
+};
+type CronDraft = {
+  site: string;
+  id: string;
+  every: CronEvery;
+  at: string;
+  argv: string;
+};
+
+type ComponentInfo = {
+  id: string;
+  kind: "core" | "optional" | "tool";
+  installed: boolean;
+  updatable: boolean;
+};
+
+const COMP_NAME_KEYS: Record<string, MessageKey> = {
+  nginx: "compNginx",
+  php: "compPhp",
+  mariadb: "compMariadb",
+  node: "compNode",
+  python: "compPython",
+  git: "compGit",
+  composer: "compComposer",
+  redis: "compRedis",
+  mailpit: "compMailpit",
+  mkcert: "compMkcert",
+  rust: "compRust",
+  ruby: "compRuby",
+  "laravel-cli": "compLaravelCli",
+};
+
 const PORT_FIELDS: { key: keyof PortsSettings; label: MessageKey }[] = [
   { key: "http_port", label: "portHttp" },
   { key: "https_port", label: "portHttps" },
@@ -189,6 +230,10 @@ export default function App() {
   const [mysqlOpen, setMysqlOpen] = useState(false);
   const [mysqlDraft, setMysqlDraft] = useState<MysqlSettings | null>(null);
   const [mysqlError, setMysqlError] = useState("");
+  const [cronOpen, setCronOpen] = useState(false);
+  const [cronJobs, setCronJobs] = useState<CronJobInfo[]>([]);
+  const [cronDraft, setCronDraft] = useState<CronDraft | null>(null);
+  const [cronError, setCronError] = useState("");
   const [showDbPassword, setShowDbPassword] = useState(false);
   const [extOpen, setExtOpen] = useState(false);
   const [extList, setExtList] = useState<PhpExtensionInfo[]>([]);
@@ -198,9 +243,9 @@ export default function App() {
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpInfo, setMcpInfo] = useState<McpExeInfo | null>(null);
   const [appOpen, setAppOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"sites" | "runtimes" | "general">(
-    "sites",
-  );
+  const [settingsTab, setSettingsTab] = useState<
+    "sites" | "runtimes" | "general" | `kit${number}`
+  >("sites");
   const [appDraft, setAppDraft] = useState<AppSettings | null>(null);
   const [appError, setAppError] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
@@ -208,6 +253,8 @@ export default function App() {
   const [updates, setUpdates] = useState<UpdateCandidate[]>([]);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [updateJobOpen, setUpdateJobOpen] = useState(false);
+  const [compOpen, setCompOpen] = useState(false);
+  const [compList, setCompList] = useState<ComponentInfo[]>([]);
   const [updatePendingActivate, setUpdatePendingActivate] = useState<string | null>(
     null,
   );
@@ -379,6 +426,81 @@ export default function App() {
     }
   }
 
+  async function refreshCronJobs() {
+    setCronJobs(await invoke<CronJobInfo[]>("cron_list"));
+  }
+
+  async function openCronModal() {
+    setCronError("");
+    setCronDraft({
+      site: stack?.sites[0]?.name ?? "",
+      id: "",
+      every: "daily",
+      at: "03:00",
+      argv: "",
+    });
+    try {
+      await refreshCronJobs();
+      setCronOpen(true);
+    } catch (e) {
+      setLog(String(e));
+    }
+  }
+
+  async function saveCronJob() {
+    if (!cronDraft) return;
+    setCronError("");
+    const argv = cronDraft.argv.trim().split(/\s+/).filter(Boolean);
+    if (!cronDraft.site || !cronDraft.id.trim() || argv.length === 0) {
+      setCronError(t("cronRequired"));
+      return;
+    }
+    setBusy("cron-save");
+    try {
+      await invoke("cron_save_job", {
+        site: cronDraft.site,
+        job: {
+          id: cronDraft.id.trim(),
+          every: cronDraft.every,
+          at: cronDraft.at,
+          argv,
+        },
+      });
+      setCronDraft((d) => (d ? { ...d, id: "", argv: "" } : d));
+      await refreshCronJobs();
+    } catch (e) {
+      setCronError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function removeCronJob(site: string, id: string) {
+    setCronError("");
+    setBusy("cron-remove");
+    try {
+      await invoke("cron_remove_job", { site, jobId: id });
+      await refreshCronJobs();
+    } catch (e) {
+      setCronError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function syncCronModal() {
+    setCronError("");
+    setBusy("cron-sync");
+    try {
+      await invoke<string[]>("cron_sync", { site: null });
+      await refreshCronJobs();
+    } catch (e) {
+      setCronError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function openAppModal() {
     setAppError("");
     setSettingsTab("sites");
@@ -405,6 +527,35 @@ export default function App() {
       setAppError(String(e));
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function openComponentsModal() {
+    try {
+      setCompList(await invoke<ComponentInfo[]>("components_list"));
+      setCompOpen(true);
+    } catch (e) {
+      setLog(String(e));
+    }
+  }
+
+  function compAction(id: string, action: "install" | "remove" | "update") {
+    const cmd = {
+      install: "component_install",
+      remove: "component_remove",
+      update: "component_update",
+    }[action];
+    runHeavy(`component-${action}`, async () => {
+      const lines = await invoke<string[]>(cmd, { id });
+      setCompList(await invoke<ComponentInfo[]>("components_list"));
+      return lines;
+    });
+  }
+
+  function compRemove(id: string) {
+    const name = COMP_NAME_KEYS[id] ? t(COMP_NAME_KEYS[id]) : id;
+    if (window.confirm(t("compRemoveConfirm", { name }))) {
+      compAction(id, "remove");
     }
   }
 
@@ -441,6 +592,122 @@ export default function App() {
     const key = `busy.${id}`;
     return hasMessage(key) ? t(key) : id;
   }
+
+  /** Acciones del tab Kit: cierran Configuración y ejecutan/abren lo pedido. */
+  const kitSections: {
+    title: MessageKey;
+    rows: { label: MessageKey; desc: MessageKey; open: boolean; run: () => void }[];
+  }[] = [
+    {
+      title: "sectionComponents",
+      rows: [
+        {
+          label: "components",
+          desc: "tipComponents",
+          open: true,
+          run: () => void openComponentsModal(),
+        },
+      ],
+    },
+    {
+      title: "groupDb",
+      rows: [
+        {
+          label: "credentials",
+          desc: "tipCredentials",
+          open: true,
+          run: openDbModal,
+        },
+        {
+          label: "mysqlConfig",
+          desc: "tipMysqlConfig",
+          open: true,
+          run: openMysqlModal,
+        },
+      ],
+    },
+    {
+      title: "sectionStack",
+      rows: [
+        {
+          label: "editPorts",
+          desc: "tipEditPorts",
+          open: true,
+          run: openPortsModal,
+        },
+        {
+          label: "checkPorts",
+          desc: "tipCheckPorts",
+          open: false,
+          run: () => runHeavy("ports", () => invoke("check_ports")),
+        },
+        {
+          label: "updateHosts",
+          desc: "tipUpdateHosts",
+          open: false,
+          run: () => runHeavy("hosts", () => invoke("ensure_hosts")),
+        },
+        {
+          label: "ssl",
+          desc: "tipSsl",
+          open: false,
+          run: () => runHeavy("ssl", () => invoke("enable_ssl")),
+        },
+        {
+          label: "zip",
+          desc: "tipZip",
+          open: false,
+          run: () => runHeavy("pack", () => invoke("pack_portable")),
+        },
+        {
+          label: "setupFull",
+          desc: "tipSetupFull",
+          open: false,
+          run: () => runHeavy("setup", () => invoke("setup_stack", { full: true })),
+        },
+      ],
+    },
+    {
+      title: "sectionMaintenance",
+      rows: [
+        {
+          label: "cronJobs",
+          desc: "tipCronJobs",
+          open: true,
+          run: openCronModal,
+        },
+        {
+          label: "syncCron",
+          desc: "tipSyncCron",
+          open: false,
+          run: () => runHeavy("cron-sync", () => invoke("cron_sync", { site: null })),
+        },
+        {
+          label: "scheduleUpdates",
+          desc: "tipScheduleUpdates",
+          open: false,
+          run: () =>
+            runHeavy("update-schedule", () =>
+              invoke("update_schedule", { enable: true, at: "10:00" }),
+            ),
+        },
+        {
+          label: "checkUpdates",
+          desc: "tipCheckUpdates",
+          open: true,
+          run: () => {
+            setUpdateJobOpen(true);
+            runHeavy("update-check", async () => {
+              const list = await invoke<UpdateCandidate[]>("update_check");
+              setUpdates(list);
+              setUpdatesOpen(true);
+              return list;
+            });
+          },
+        },
+      ],
+    },
+  ];
 
   const running = stack?.services.some((s) => s.status === "running") ?? false;
   const httpPort = stack?.services.find((s) => s.id === "nginx")?.port ?? 8080;
@@ -519,25 +786,39 @@ export default function App() {
                     <span className="svc-detail">{s.detail}</span>
                   </small>
                 </div>
-                {s.status === "running" ? (
-                  <button
-                    disabled={!!busy}
-                    onClick={() =>
-                      runHeavy(s.id, () => invoke("stop_service", { id: s.id }))
-                    }
-                  >
-                    {t("stop")}
-                  </button>
-                ) : (
-                  <button
-                    disabled={!!busy}
-                    onClick={() =>
-                      runHeavy(s.id, () => invoke("start_service", { id: s.id }))
-                    }
-                  >
-                    {t("start")}
-                  </button>
-                )}
+                <div className="svc-actions">
+                  {s.status === "running" && (
+                    <button
+                      type="button"
+                      title={t("restartTitle")}
+                      disabled={!!busy}
+                      onClick={() =>
+                        runHeavy(s.id, () => invoke("restart_service", { id: s.id }))
+                      }
+                    >
+                      {t("restart")}
+                    </button>
+                  )}
+                  {s.status === "running" ? (
+                    <button
+                      disabled={!!busy}
+                      onClick={() =>
+                        runHeavy(s.id, () => invoke("stop_service", { id: s.id }))
+                      }
+                    >
+                      {t("stop")}
+                    </button>
+                  ) : (
+                    <button
+                      disabled={!!busy}
+                      onClick={() =>
+                        runHeavy(s.id, () => invoke("start_service", { id: s.id }))
+                      }
+                    >
+                      {t("start")}
+                    </button>
+                  )}
+                </div>
               </li>
             ))}
             {!stack?.services.length && (
@@ -754,15 +1035,14 @@ export default function App() {
               <button
                 type="button"
                 role="menuitem"
-                disabled={!!busy}
-                title={t("tipSetupFull")}
+                title={t("tipComponents")}
                 onClick={() => {
                   setMoreOpen(false);
-                  runHeavy("setup", () => invoke("setup_stack", { full: true }));
+                  void openComponentsModal();
                 }}
               >
-                <span className="menu-item-label">{t("setupFull")}</span>
-                <span className="menu-item-desc">{t("tipSetupFull")}</span>
+                <span className="menu-item-label">{t("components")}</span>
+                <span className="menu-item-desc">{t("tipComponents")}</span>
               </button>
               <button
                 type="button"
@@ -783,61 +1063,6 @@ export default function App() {
                 <span className="menu-item-label">{t("checkUpdates")}</span>
                 <span className="menu-item-desc">{t("tipCheckUpdates")}</span>
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!!busy}
-                title={t("tipSyncCron")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  runHeavy("cron-sync", () => invoke("cron_sync", { site: null }));
-                }}
-              >
-                <span className="menu-item-label">{t("syncCron")}</span>
-                <span className="menu-item-desc">{t("tipSyncCron")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!!busy}
-                title={t("tipScheduleUpdates")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  runHeavy("update-schedule", () =>
-                    invoke("update_schedule", { enable: true, at: "10:00" }),
-                  );
-                }}
-              >
-                <span className="menu-item-label">{t("scheduleUpdates")}</span>
-                <span className="menu-item-desc">{t("tipScheduleUpdates")}</span>
-              </button>
-
-              <p className="tools-group">{t("groupDb")}</p>
-              <button
-                type="button"
-                role="menuitem"
-                title={t("tipCredentials")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  openDbModal();
-                }}
-              >
-                <span className="menu-item-label">{t("credentials")}</span>
-                <span className="menu-item-desc">{t("tipCredentials")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                title={t("tipMysqlConfig")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  openMysqlModal();
-                }}
-              >
-                <span className="menu-item-label">{t("mysqlConfig")}</span>
-                <span className="menu-item-desc">{t("tipMysqlConfig")}</span>
-              </button>
-
               <p className="tools-group">{t("groupNet")}</p>
               <button
                 type="button"
@@ -856,72 +1081,6 @@ export default function App() {
                   {t("openLocal", { port: httpPort })}
                 </span>
                 <span className="menu-item-desc">{t("tipOpenLocal")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!!busy}
-                title={t("tipCheckPorts")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  runHeavy("ports", () => invoke("check_ports"));
-                }}
-              >
-                <span className="menu-item-label">{t("checkPorts")}</span>
-                <span className="menu-item-desc">{t("tipCheckPorts")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                title={t("tipEditPorts")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  openPortsModal();
-                }}
-              >
-                <span className="menu-item-label">{t("editPorts")}</span>
-                <span className="menu-item-desc">{t("tipEditPorts")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!!busy}
-                title={t("tipUpdateHosts")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  runHeavy("hosts", () => invoke("ensure_hosts"));
-                }}
-              >
-                <span className="menu-item-label">{t("updateHosts")}</span>
-                <span className="menu-item-desc">{t("tipUpdateHosts")}</span>
-              </button>
-
-              <p className="tools-group">{t("groupSystem")}</p>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!!busy}
-                title={t("tipSsl")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  runHeavy("ssl", () => invoke("enable_ssl"));
-                }}
-              >
-                <span className="menu-item-label">{t("ssl")}</span>
-                <span className="menu-item-desc">{t("tipSsl")}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!!busy}
-                title={t("tipZip")}
-                onClick={() => {
-                  setMoreOpen(false);
-                  runHeavy("pack", () => invoke("pack_portable"));
-                }}
-              >
-                <span className="menu-item-label">{t("zip")}</span>
-                <span className="menu-item-desc">{t("tipZip")}</span>
               </button>
             </div>
           )}
@@ -1175,6 +1334,96 @@ export default function App() {
         </div>
       )}
 
+      {compOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => !busy && setCompOpen(false)}
+        >
+          <div
+            className="modal modal-settings"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="components-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="settings-head">
+              <p className="settings-kicker">{t("settingsKicker")}</p>
+              <h2 id="components-modal-title">{t("compTitle")}</h2>
+              <p className="modal-hint">{t("compHint")}</p>
+            </header>
+            <div className="settings-body updates-body">
+              <section className="settings-section">
+                {compList.map((c) => {
+                  const nameKey = COMP_NAME_KEYS[c.id];
+                  const kindKey =
+                    c.kind === "core"
+                      ? "compKindCore"
+                      : c.kind === "optional"
+                        ? "compKindOptional"
+                        : "compKindTool";
+                  return (
+                    <div className="settings-row updates-row" key={c.id}>
+                      <div className="settings-copy">
+                        <span className="settings-label">
+                          {nameKey ? t(nameKey) : c.id}
+                        </span>
+                        <p className="settings-desc">
+                          {t(kindKey)}
+                          {" · "}
+                          {c.installed ? t("compInstalled") : t("compMissing")}
+                        </p>
+                      </div>
+                      <div className="settings-control settings-control-actions">
+                        {!c.installed && (
+                          <button
+                            type="button"
+                            className="mini go"
+                            disabled={!!busy}
+                            onClick={() => compAction(c.id, "install")}
+                          >
+                            {t("compInstall")}
+                          </button>
+                        )}
+                        {c.installed && c.updatable && (
+                          <button
+                            type="button"
+                            className="mini"
+                            disabled={!!busy}
+                            onClick={() => compAction(c.id, "update")}
+                          >
+                            {t("compUpdate")}
+                          </button>
+                        )}
+                        {c.installed && (
+                          <button
+                            type="button"
+                            className="mini"
+                            disabled={!!busy}
+                            onClick={() => compRemove(c.id)}
+                          >
+                            {t("compRemove")}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => setCompOpen(false)}
+              >
+                {t("updatesDismiss")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {appOpen && appDraft && (
         <div
           className="modal-backdrop"
@@ -1228,6 +1477,20 @@ export default function App() {
               >
                 {t("tabGeneral")}
               </button>
+              {kitSections.map((sec, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  key={sec.title}
+                  id={`settings-tab-kit-${i}`}
+                  aria-selected={settingsTab === `kit${i}`}
+                  aria-controls={`settings-panel-kit-${i}`}
+                  className={settingsTab === `kit${i}` ? "on" : undefined}
+                  onClick={() => setSettingsTab(`kit${i}`)}
+                >
+                  {t(sec.title)}
+                </button>
+              ))}
             </div>
 
             <div className="settings-body">
@@ -1624,6 +1887,42 @@ export default function App() {
               </div>
             </section>
             </div>
+
+            {kitSections.map((sec, i) => (
+              <div
+                role="tabpanel"
+                key={sec.title}
+                id={`settings-panel-kit-${i}`}
+                aria-labelledby={`settings-tab-kit-${i}`}
+                className={settingsTab === `kit${i}` ? "is-active" : undefined}
+                inert={settingsTab === `kit${i}` ? undefined : true}
+              >
+                <section className="settings-section">
+                  <h3 className="settings-section-title">{t(sec.title)}</h3>
+                  {sec.rows.map((row) => (
+                    <div className="settings-row" key={row.label}>
+                      <div className="settings-copy">
+                        <span className="settings-label">{t(row.label)}</span>
+                        <p className="settings-desc">{t(row.desc)}</p>
+                      </div>
+                      <div className="settings-control">
+                        <button
+                          type="button"
+                          className="mini"
+                          disabled={!!busy}
+                          onClick={() => {
+                            setAppOpen(false);
+                            row.run();
+                          }}
+                        >
+                          {t(row.open ? "kitOpen" : "kitRun")}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              </div>
+            ))}
             </div>
 
             {appError && <p className="modal-error">{appError}</p>}
@@ -1859,6 +2158,139 @@ export default function App() {
         </div>
       )}
 
+      {cronOpen && cronDraft && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={() => !busy && setCronOpen(false)}
+        >
+          <div
+            className="modal modal-cron"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cron-modal-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="cron-modal-title">{t("cronTitle")}</h2>
+            <p className="modal-hint">{t("cronHint")}</p>
+            <ul className="cron-list">
+              {cronJobs.map((j) => (
+                <li key={`${j.site}/${j.id}`}>
+                  <div className="cron-job-info">
+                    <b>
+                      {j.site}
+                      <span className="cron-job-id">/{j.id}</span>
+                    </b>
+                    <small>
+                      {j.every}
+                      {j.every !== "hourly" ? ` · ${j.at}` : ""} · {j.argv.join(" ")}
+                    </small>
+                  </div>
+                  <span className={j.registered ? "cron-badge on" : "cron-badge"}>
+                    {j.registered ? t("cronRegistered") : t("cronPending")}
+                  </span>
+                  <button
+                    type="button"
+                    className="mini"
+                    disabled={!!busy}
+                    onClick={() => removeCronJob(j.site, j.id)}
+                  >
+                    {t("cronDelete")}
+                  </button>
+                </li>
+              ))}
+              {!cronJobs.length && <li className="empty">{t("cronEmpty")}</li>}
+            </ul>
+            <div className="cron-form">
+              <label>
+                <span>{t("cronSite")}</span>
+                <select
+                  value={cronDraft.site}
+                  disabled={!!busy || !stack?.sites.length}
+                  onChange={(e) =>
+                    setCronDraft((d) => (d ? { ...d, site: e.target.value } : d))
+                  }
+                >
+                  {stack?.sites.map((s) => (
+                    <option key={s.name} value={s.name}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                <span>{t("cronId")}</span>
+                <input
+                  value={cronDraft.id}
+                  disabled={!!busy}
+                  placeholder="cache-clear"
+                  onChange={(e) =>
+                    setCronDraft((d) => (d ? { ...d, id: e.target.value } : d))
+                  }
+                />
+              </label>
+              <label>
+                <span>{t("cronEvery")}</span>
+                <select
+                  value={cronDraft.every}
+                  disabled={!!busy}
+                  onChange={(e) =>
+                    setCronDraft((d) =>
+                      d ? { ...d, every: e.target.value as CronEvery } : d,
+                    )
+                  }
+                >
+                  <option value="daily">daily</option>
+                  <option value="hourly">hourly</option>
+                  <option value="weekly">weekly</option>
+                </select>
+              </label>
+              <label>
+                <span>{t("cronAt")}</span>
+                <input
+                  value={cronDraft.at}
+                  disabled={!!busy || cronDraft.every === "hourly"}
+                  placeholder="03:00"
+                  onChange={(e) =>
+                    setCronDraft((d) => (d ? { ...d, at: e.target.value } : d))
+                  }
+                />
+              </label>
+              <label className="cron-argv">
+                <span>{t("cronArgv")}</span>
+                <input
+                  value={cronDraft.argv}
+                  disabled={!!busy}
+                  placeholder="php artisan cache:clear"
+                  onChange={(e) =>
+                    setCronDraft((d) => (d ? { ...d, argv: e.target.value } : d))
+                  }
+                />
+              </label>
+            </div>
+            <div className="modal-actions" style={{ justifyContent: "space-between" }}>
+              <button type="button" disabled={!!busy} onClick={syncCronModal}>
+                {t("cronSync")}
+              </button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="button" disabled={!!busy} onClick={() => setCronOpen(false)}>
+                  {t("cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="go"
+                  disabled={!!busy}
+                  onClick={saveCronJob}
+                >
+                  {t("cronSave")}
+                </button>
+              </div>
+            </div>
+            {cronError && <p className="modal-error">{cronError}</p>}
+          </div>
+        </div>
+      )}
+
       {extOpen && (
         <div
           className="modal-backdrop"
@@ -2010,6 +2442,13 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {busy && (
+        <div className="busy-pill" role="status" aria-live="polite">
+          <span className="gear" aria-hidden>⚙</span>
+          {operationName(busy)}
         </div>
       )}
     </div>

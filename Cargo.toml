@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/devkit-core", "crates/devkit-cli", "crates/devkit-mcp", "app/src-tauri"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 authors = ["DevKit"]

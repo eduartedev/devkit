@@ -8,15 +8,7 @@
 /app/src-tauri/target/
 /app/src-tauri/resources/*.exe
 /app/src-tauri/resources/stack/
-/bin/nginx/
-/bin/php/
-/bin/mariadb/
-/bin/redis/
-/bin/mailpit/
-/bin/mkcert/
-/bin/node/
-/bin/git/
-/bin/composer/
+/bin/**
 /data/**
 !/data/.gitkeep
 /logs/**
@@ -42,4 +34,3 @@ Thumbs.db
 !/crates/**
 
 /dist/
-/bin/python/

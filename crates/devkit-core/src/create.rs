@@ -56,6 +56,7 @@ pub fn create_laravel(
         "laravel/laravel",
         &safe,
     ]);
+    cmd.env("COMPOSER_HOME", paths.composer_home());
     cmd.current_dir(&paths.www);
     let status = run_logged(&mut cmd, on_line)?;
     if !status.success() {

@@ -441,6 +441,42 @@ pub fn untar_gz_safe(archive_path: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Componentes del toolchain Rust para Windows (rustc, cargo, rust-std, rust-mingw).
+/// Devuelve `(componente, url tar.gz, sha256)` del canal estable; sin rust-docs.
+/// Usa el target `x86_64-pc-windows-gnu` (autocontenido, no pide MSVC).
+pub fn rust_toolchain_components() -> Result<Vec<(String, String, String)>> {
+    const TRIPLE: &str = "x86_64-pc-windows-gnu";
+    const PARTS: &[&str] = &["rustc", "cargo", "rust-std", "rust-mingw"];
+    let url = "https://static.rust-lang.org/dist/channel-rust-stable.toml";
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(30))
+        .user_agent("DevKit/0.1")
+        .build();
+    let body = agent
+        .get(url)
+        .call()
+        .map_err(|e| Error::Http(format!("{url}: {e}")))?
+        .into_string()
+        .map_err(|e| Error::Http(e.to_string()))?;
+    let doc: toml::Value = toml::from_str(&body).map_err(|e| Error::msg(e.to_string()))?;
+    let mut out = Vec::new();
+    for part in PARTS {
+        let section = doc
+            .get("pkg")
+            .and_then(|p| p.get(*part))
+            .and_then(|p| p.get("target"))
+            .and_then(|t| t.get(TRIPLE));
+        let (Some(url), Some(hash)) = (
+            section.and_then(|s| s.get("url")).and_then(|u| u.as_str()),
+            section.and_then(|s| s.get("hash")).and_then(|h| h.as_str()),
+        ) else {
+            return Err(Error::msg(format!("rust {part}: sin build para {TRIPLE}")));
+        };
+        out.push((part.to_string(), url.to_string(), hash.to_string()));
+    }
+    Ok(out)
+}
+
 pub fn composer_latest() -> Result<(String, String)> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(30))
